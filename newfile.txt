@@ -1,0 +1,509 @@
+import logging
+import random
+import urllib.request
+import urllib.parse
+import re
+from telegram import Update, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
+
+logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
+
+TOKEN = "8631641209:AAEWha9kWIZF_jsPihNmSr9Re_c9ra9TDKQ"  # ЗАМЕНИ
+
+forward_group_id = None
+last_chosen = {}
+
+# СПИСКИ УЧАСТНИКОВ ПО НАЗВАНИЮ ГРУППЫ (точное совпадение)
+GROUP_USERS_BY_NAME = {
+    "чат класса 6 б": ["@ikihsoy", "@Hanlos", "@Hanlos2", "@lllll22867", "@LarnokBot", "@YTSkull", "@Chik_chipik"],
+    "🌸 𝐋𝐀𝐔𝐑𝐄𝐍 𝐌𝐀𝐅𝐈𝐀 || 🌷 На пути к лауренизации YAVA🔥": ["@Hanlos", "@Adkey1", "@artarine", "@mdipsezz", "@trypoedovv", "G.L.O.N.L", "@swuzuq", "@laurenmafia_bot", "@herm1tz", "@Awakeby", "@esema", "@LarnokBot"],
+}
+
+def get_users_for_chat(chat_title):
+    """Возвращает список юзеров для чата по точному названию"""
+    # Сначала проверяем точное совпадение
+    if chat_title in GROUP_USERS_BY_NAME:
+        return GROUP_USERS_BY_NAME[chat_title]
+    # Потом проверяем, содержит ли название "Lauren Mafia" (без учёта регистра)
+    if "lauren mafia" in chat_title.lower():
+        return GROUP_USERS_BY_NAME["🌸 𝐋𝐀𝐔𝐑𝐄𝐍 𝐌𝐀𝐅𝐈𝐀 || 🌷 На пути к лауренизации YAVA🔥"]
+    # Для чата 6 класса
+    if "чат класса 6" in chat_title.lower():
+        return GROUP_USERS_BY_NAME["чат класса 6 б"]
+    return None
+
+quiz_sessions = {}
+guess_sessions = {}
+rps_lobbies = {}
+
+def rand(answers):
+    return random.choice(answers)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(rand(["ку я бот рапов", "Йо, бот в деле!", "Слушаю"]))
+
+async def commands_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "📋 *Список команд:*\n\n"
+        "/start – приветствие\n"
+        "/setgroup <id> – установить группу для пересылки (в ЛС)\n"
+        "/info – показать ID и название группы\n"
+        "/commands – показать этот список\n"
+        "/all – отметить администраторов группы\n\n"
+        "🎮 *Мини-игры:*\n"
+        "/quiz – викторина (в ЛС)\n"
+        "/guess – угадай число (в ЛС)\n"
+        "/rps – камень-ножницы-бумага с ботом (в ЛС)\n"
+        "/rps_multi – создать игру в группе\n"
+        "/rps_start – начать игру\n\n"
+        "В группе:\n"
+        "`рий это`, `рей?` – ответ про рея\n"
+        "`кто ты` – я бот Hanlos\n"
+        "`бот привет`, `бот как дела`, `бот погода`\n"
+        "`бот кто` – случайный участник (из списка для этой группы)"
+    )
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+async def random_from_group_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global last_chosen
+    chat_id = update.effective_chat.id
+    chat_title = update.effective_chat.title
+    
+    users = get_users_for_chat(chat_title)
+    
+    if not users:
+        await update.message.reply_text(
+            f"❌ Для этой группы нет настроенного списка участников.\n\n"
+            f"Название группы: {chat_title}\n\n"
+            f"Напиши разработчику чтобы добавить список."
+        )
+        return
+    
+    users_list = users.copy()
+    last = last_chosen.get(chat_id)
+    if last and last in users_list:
+        users_list.remove(last)
+    if not users_list:
+        users_list = users.copy()
+    
+    chosen = random.choice(users_list)
+    last_chosen[chat_id] = chosen
+    await update.message.reply_text(f"🎲 {chosen}")
+
+async def mention_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    if update.effective_chat.type not in ["group", "supergroup"]:
+        await update.message.reply_text("❌ Работает только в группах!")
+        return
+    try:
+        admins = await context.bot.get_chat_administrators(chat_id)
+        members = []
+        for admin in admins:
+            user = admin.user
+            if not user.is_bot:
+                if user.username:
+                    mention = f"@{user.username}"
+                else:
+                    mention = f"[{user.first_name}](tg://user?id={user.id})"
+                members.append(mention)
+        if not members:
+            await update.message.reply_text("❌ Нет администраторов.")
+            return
+        await update.message.reply_text(f"📢 *АДМИНИСТРАТОРАМ!*\n\n" + " ".join(members), parse_mode="Markdown")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Ошибка: {e}")
+
+async def handle_rey(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.lower()
+    if any(phrase in text for phrase in ["рий это", "рей это", "кто такой рей", "кто такой рий", "рей?", "рий?", "рей -", "рий -"]):
+        await update.message.reply_text("рей? да это же имбовый лидер Lauren Mafia, я очень горжусь что я его друг")
+        return True
+    return False
+
+async def handle_who_you(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.lower()
+    if "кто ты" in text or "ты кто" in text:
+        await update.message.reply_text("я бот Hanlos")
+        return True
+    return False
+
+RPS_OPTIONS = ["камень", "ножницы", "бумага"]
+RPS_WIN = {"камень": "ножницы", "ножницы": "бумага", "бумага": "камень"}
+RPS_EMOJI = {"камень": "🗿", "ножницы": "✂️", "бумага": "📄"}
+
+async def rps_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [[
+        InlineKeyboardButton("🗿 Камень", callback_data="rps_single_камень"),
+        InlineKeyboardButton("✂️ Ножницы", callback_data="rps_single_ножницы"),
+        InlineKeyboardButton("📄 Бумага", callback_data="rps_single_бумага")
+    ]]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text("🗿✂️📄 *Камень, ножницы, бумага*\n\nНажми на кнопку!", parse_mode="Markdown", reply_markup=reply_markup)
+
+async def rps_single_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_choice = query.data.split("_")[2]
+    bot_choice = random.choice(RPS_OPTIONS)
+    if user_choice == bot_choice:
+        result = "Ничья! 🤝"
+    elif RPS_WIN[user_choice] == bot_choice:
+        result = "🎉 Ты победил! 🎉"
+    else:
+        result = "🤖 Я победил! 🤖"
+    await query.edit_message_text(
+        f"🗿✂️📄 *Результат*\n\n"
+        f"Твой выбор: {RPS_EMOJI[user_choice]} {user_choice}\n"
+        f"Мой выбор: {RPS_EMOJI[bot_choice]} {bot_choice}\n\n"
+        f"{result}\n\n"
+        f"Сыграть ещё: /rps",
+        parse_mode="Markdown"
+    )
+
+async def rps_multi_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    if chat_id in rps_lobbies:
+        await update.message.reply_text("Игра уже создана.")
+        return
+    keyboard = [[InlineKeyboardButton("➕ Присоединиться", callback_data="rps_join")]]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    msg = await update.message.reply_text(
+        "🎮 *Камень-ножницы-бумага (многопользовательская)*\n\n"
+        "Нажми кнопку, чтобы присоединиться.\n"
+        "Когда все готовы, создатель вводит `/rps_start`.",
+        parse_mode="Markdown",
+        reply_markup=reply_markup
+    )
+    rps_lobbies[chat_id] = {
+        "players": [],
+        "choices": {},
+        "message_id": msg.message_id,
+        "creator_id": update.effective_user.id
+    }
+
+async def rps_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user = query.from_user
+    chat_id = query.message.chat_id
+    if chat_id not in rps_lobbies:
+        await query.edit_message_text("Игра завершена.")
+        return
+    lobby = rps_lobbies[chat_id]
+    if user.id in lobby["players"]:
+        await query.answer("Вы уже в игре!")
+        return
+    lobby["players"].append(user.id)
+    player_names = []
+    for uid in lobby["players"]:
+        try:
+            member = await context.bot.get_chat_member(chat_id, uid)
+            name = member.user.first_name
+            if member.user.username:
+                name += f" (@{member.user.username})"
+            player_names.append(name)
+        except:
+            player_names.append(f"User {uid}")
+    text = (
+        "🎮 *Камень-ножницы-бумага*\n\n"
+        "Участники:\n" + "\n".join(f"• {name}" for name in player_names) +
+        "\n\nКогда все готовы, создатель вводит `/rps_start`"
+    )
+    keyboard = [[InlineKeyboardButton("➕ Присоединиться", callback_data="rps_join")]]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await query.edit_message_text(text, parse_mode="Markdown", reply_markup=reply_markup)
+
+async def rps_multi_start_game(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    if chat_id not in rps_lobbies:
+        await update.message.reply_text("Нет активной игры. Создайте /rps_multi")
+        return
+    lobby = rps_lobbies[chat_id]
+    if update.effective_user.id != lobby["creator_id"]:
+        await update.message.reply_text("Только создатель может начать.")
+        return
+    if len(lobby["players"]) < 2:
+        await update.message.reply_text("Нужно минимум 2 игрока.")
+        return
+    for uid in lobby["players"]:
+        keyboard = [[
+            InlineKeyboardButton("🗿 Камень", callback_data=f"rps_multi_choice_{uid}_камень"),
+            InlineKeyboardButton("✂️ Ножницы", callback_data=f"rps_multi_choice_{uid}_ножницы"),
+            InlineKeyboardButton("📄 Бумага", callback_data=f"rps_multi_choice_{uid}_бумага")
+        ]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        try:
+            await context.bot.send_message(chat_id=uid, text="Сделай выбор!", reply_markup=reply_markup)
+        except:
+            await update.message.reply_text(f"Не удалось отправить сообщение игроку.")
+    await update.message.reply_text("✅ Игрокам отправлены кнопки.")
+
+async def rps_multi_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    parts = data.split("_")
+    if len(parts) != 5:
+        return
+    target_user_id = int(parts[3])
+    choice = parts[4]
+    user_id = query.from_user.id
+    if user_id != target_user_id:
+        await query.answer("Не твоя кнопка!", show_alert=True)
+        return
+    for chat_id, lobby in rps_lobbies.items():
+        if user_id in lobby["players"]:
+            lobby["choices"][user_id] = choice
+            await query.edit_message_text(f"✅ Твой выбор: {RPS_EMOJI[choice]} {choice}. Ожидаем остальных.")
+            if len(lobby["choices"]) == len(lobby["players"]):
+                choices = lobby["choices"]
+                groups = {"камень": [], "ножницы": [], "бумага": []}
+                for uid, ch in choices.items():
+                    groups[ch].append(uid)
+                if len(groups["камень"]) > 0 and len(groups["ножницы"]) > 0 and len(groups["бумага"]) == 0:
+                    winners = groups["камень"]
+                elif len(groups["ножницы"]) > 0 and len(groups["бумага"]) > 0 and len(groups["камень"]) == 0:
+                    winners = groups["ножницы"]
+                elif len(groups["бумага"]) > 0 and len(groups["камень"]) > 0 and len(groups["ножницы"]) == 0:
+                    winners = groups["бумага"]
+                else:
+                    winners = list(choices.keys())
+                result_text = "🎉 *Результаты:*\n\n"
+                for uid, ch in choices.items():
+                    try:
+                        name = (await context.bot.get_chat_member(chat_id, uid)).user.first_name
+                    except:
+                        name = f"User {uid}"
+                    result_text += f"{name}: {RPS_EMOJI[ch]} {ch}\n"
+                result_text += "\n"
+                if len(winners) == len(choices):
+                    result_text += "🤝 Ничья!"
+                else:
+                    winner_names = []
+                    for uid in winners:
+                        try:
+                            name = (await context.bot.get_chat_member(chat_id, uid)).user.first_name
+                        except:
+                            name = f"User {uid}"
+                        winner_names.append(name)
+                    result_text += f"🏆 Победитель(и): {', '.join(winner_names)}"
+                await context.bot.send_message(chat_id=chat_id, text=result_text, parse_mode="Markdown")
+                del rps_lobbies[chat_id]
+            return
+    await query.answer("Игра не найдена.")
+
+QUIZ_QUESTIONS = [
+    {"question": "Сколько планет в Солнечной системе?", "options": ["7", "8", "9", "10"], "answer": 1},
+    {"question": "Кто написал 'Войну и мир'?", "options": ["Достоевский", "Толстой", "Чехов", "Пушкин"], "answer": 1},
+    {"question": "Какой язык программирования?", "options": ["HTML", "CSS", "Python", "JSON"], "answer": 2},
+    {"question": "Столица Франции?", "options": ["Лондон", "Берлин", "Париж", "Мадрид"], "answer": 2},
+    {"question": "Начало Второй мировой?", "options": ["1939", "1941", "1940", "1938"], "answer": 0}
+]
+
+async def quiz_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    quiz_sessions[user_id] = {"question_index": 0, "score": 0, "total": len(QUIZ_QUESTIONS)}
+    q = QUIZ_QUESTIONS[0]
+    keyboard = [
+        [InlineKeyboardButton(q["options"][0], callback_data=f"quiz_0_0"),
+         InlineKeyboardButton(q["options"][1], callback_data=f"quiz_0_1")],
+        [InlineKeyboardButton(q["options"][2], callback_data=f"quiz_0_2"),
+         InlineKeyboardButton(q["options"][3], callback_data=f"quiz_0_3")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text(f"🎓 *Викторина!*\n\n{q['question']}\n\nВыбери ответ:", parse_mode="Markdown", reply_markup=reply_markup)
+
+async def quiz_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    if user_id not in quiz_sessions:
+        await query.edit_message_text("Викторина не активна. Начни /quiz")
+        return
+    data = query.data
+    parts = data.split("_")
+    q_index = int(parts[1])
+    answer_idx = int(parts[2])
+    session = quiz_sessions[user_id]
+    if q_index != session["question_index"]:
+        await query.answer("Это старый вопрос!", show_alert=True)
+        return
+    q = QUIZ_QUESTIONS[q_index]
+    if answer_idx == q["answer"]:
+        session["score"] += 1
+        reply = "✅ Верно!"
+    else:
+        correct_option = q["options"][q["answer"]]
+        reply = f"❌ Неверно. Правильный ответ: {correct_option}"
+    session["question_index"] += 1
+    if session["question_index"] >= len(QUIZ_QUESTIONS):
+        await query.edit_message_text(f"{reply}\n\n🎉 Викторина завершена! Результат: {session['score']} из {session['total']}.\nСыграть снова: /quiz", parse_mode="Markdown")
+        del quiz_sessions[user_id]
+    else:
+        next_q = QUIZ_QUESTIONS[session["question_index"]]
+        keyboard = [
+            [InlineKeyboardButton(next_q["options"][0], callback_data=f"quiz_{session['question_index']}_0"),
+             InlineKeyboardButton(next_q["options"][1], callback_data=f"quiz_{session['question_index']}_1")],
+            [InlineKeyboardButton(next_q["options"][2], callback_data=f"quiz_{session['question_index']}_2"),
+             InlineKeyboardButton(next_q["options"][3], callback_data=f"quiz_{session['question_index']}_3")]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.edit_message_text(f"{reply}\n\nВопрос {session['question_index']+1}:\n\n{next_q['question']}", parse_mode="Markdown", reply_markup=reply_markup)
+
+async def guess_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    guess_sessions[user_id] = random.randint(1, 100)
+    await update.message.reply_text("🔢 Я загадал число от 1 до 100. Угадай!")
+
+async def guess_handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in guess_sessions:
+        return
+    text = update.message.text.strip()
+    if not text.isdigit():
+        await update.message.reply_text("Введи число от 1 до 100.")
+        return
+    guess = int(text)
+    secret = guess_sessions[user_id]
+    if guess < secret:
+        await update.message.reply_text("📈 Больше!")
+    elif guess > secret:
+        await update.message.reply_text("📉 Меньше!")
+    else:
+        await update.message.reply_text(f"🎉 Поздравляю! Это {secret}. Сыграть ещё: /guess")
+        del guess_sessions[user_id]
+
+def get_weather_sync(city=""):
+    if not city:
+        city = "Moscow"
+    url = f"https://wttr.in/{urllib.parse.quote(city)}?format=%C+%t+%w&lang=ru"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as r:
+            data = r.read().decode('utf-8')
+            parts = data.strip().split()
+            if len(parts) >= 2:
+                cond = " ".join(parts[:-2])
+                temp = parts[-2]
+                wind = parts[-1] if len(parts) > 2 else ""
+                return f"🌤 {cond}, {temp}, ветер {wind}"
+            return f"Погода: {data.strip()}"
+    except:
+        return "Ошибка погоды"
+
+async def weather(update: Update, context: ContextTypes.DEFAULT_TYPE, city=""):
+    await update.message.reply_text(get_weather_sync(city))
+
+async def set_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global forward_group_id
+    if not context.args:
+        await update.message.reply_text("/setgroup <ID_группы>\nID узнай /info в группе")
+        return
+    try:
+        forward_group_id = int(context.args[0])
+        await update.message.reply_text(f"✅ Группа {forward_group_id} сохранена")
+    except:
+        await update.message.reply_text("ID должно быть числом")
+
+async def group_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    chat_title = update.effective_chat.title
+    await update.message.reply_text(f"📌 *Информация о группе*\n\nНазвание: {chat_title}\nID: `{chat_id}`", parse_mode="Markdown")
+
+async def on_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global forward_group_id
+    for member in update.message.new_chat_members:
+        if member.id == context.bot.id:
+            forward_group_id = update.effective_chat.id
+            await update.message.reply_text(f"✅ Запомнил группу. Пиши в ЛС - перешлю")
+            break
+
+async def forward_from_private(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global forward_group_id
+    text = update.message.text
+    if text.startswith('/'):
+        return
+    if forward_group_id:
+        try:
+            await context.bot.send_message(chat_id=forward_group_id, text=text)
+            await update.message.reply_text("✅ Отправлено в группу")
+        except Exception as e:
+            await update.message.reply_text(f"Ошибка: {e}")
+    else:
+        await update.message.reply_text("Сначала /setgroup <ID>")
+
+async def group_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await handle_rey(update, context):
+        return
+    if await handle_who_you(update, context):
+        return
+    text = update.message.text.lower().strip()
+    if not text.startswith("бот"):
+        return
+    rest = text[3:].strip()
+    if rest.startswith("кто"):
+        await random_from_group_list(update, context)
+    elif "погода" in rest:
+        city = rest.replace("погода", "").strip()
+        await weather(update, context, city)
+    elif any(w in rest for w in ["привет", "здарова", "хай", "hello", "hi", "йо"]):
+        await update.message.reply_text(rand(["И тебе привет 👋", "Здарова!", "Хай-хай!"]))
+    elif any(w in rest for w in ["как дела", "как жизнь", "как ты"]):
+        await update.message.reply_text(rand(["Плохо 😢", "Норм", "Отлично! А у тебя?", "Так себе"]))
+    elif any(w in rest for w in ["кто ты", "ты кто"]):
+        await update.message.reply_text("я бот Hanlos")
+    elif any(w in rest for w in ["почему", "зачем"]):
+        await update.message.reply_text(rand(["Потому что!", "Хороший вопрос...", "Это тайна"]))
+    elif rest == "":
+        await update.message.reply_text(rand(["Я здесь!", "Слушаю", "Чё надо?", "Тут я"]))
+    else:
+        await update.message.reply_text(rand(["Интересно...", "Я тебя слышу!", "Ммм, понял", "👍"]))
+
+async def private_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    text = update.message.text
+    if user_id in quiz_sessions:
+        await update.message.reply_text("Используй кнопки для ответа!")
+        return
+    elif user_id in guess_sessions:
+        await guess_handle(update, context)
+    elif text.startswith('/'):
+        return
+    else:
+        await forward_from_private(update, context)
+
+async def post_init(app: Application):
+    commands = [
+        BotCommand("start", "Приветствие"),
+        BotCommand("setgroup", "Установить ID группы для пересылки (в ЛС)"),
+        BotCommand("info", "Показать ID и название группы"),
+        BotCommand("commands", "Список команд"),
+        BotCommand("all", "Отметить администраторов"),
+        BotCommand("quiz", "Викторина (в ЛС)"),
+        BotCommand("guess", "Угадай число (в ЛС)"),
+        BotCommand("rps", "Камень-ножницы-бумага (в ЛС)"),
+        BotCommand("rps_multi", "Создать игру в группе"),
+        BotCommand("rps_start", "Начать игру"),
+    ]
+    await app.bot.set_my_commands(commands)
+
+app = Application.builder().token(TOKEN).post_init(post_init).build()
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("setgroup", set_group))
+app.add_handler(CommandHandler("info", group_info))
+app.add_handler(CommandHandler("commands", commands_list))
+app.add_handler(CommandHandler("all", mention_all))
+app.add_handler(CommandHandler("quiz", quiz_start))
+app.add_handler(CommandHandler("guess", guess_start))
+app.add_handler(CommandHandler("rps", rps_start))
+app.add_handler(CommandHandler("rps_multi", rps_multi_start))
+app.add_handler(CommandHandler("rps_start", rps_multi_start_game))
+app.add_handler(CallbackQueryHandler(rps_single_callback, pattern="^rps_single_"))
+app.add_handler(CallbackQueryHandler(rps_join_callback, pattern="^rps_join$"))
+app.add_handler(CallbackQueryHandler(rps_multi_choice_callback, pattern="^rps_multi_choice_"))
+app.add_handler(CallbackQueryHandler(quiz_callback, pattern="^quiz_"))
+app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, on_new_member))
+app.add_handler(MessageHandler(filters.TEXT & filters.ChatType.PRIVATE, private_handler))
+app.add_handler(MessageHandler(filters.TEXT & (filters.ChatType.GROUP | filters.ChatType.SUPERGROUP), group_handler))
+
+print("✅ Бот запущен. Группы распознаются: Lauren Mafia и Чат класса 6 Б")
+app.run_polling()
